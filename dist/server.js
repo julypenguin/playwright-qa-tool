@@ -1,0 +1,175 @@
+"use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+const express_1 = __importDefault(require("express"));
+const path_1 = __importDefault(require("path"));
+const fs_1 = __importDefault(require("fs"));
+const runner_1 = require("./runner");
+const PORT = 3210;
+const app = (0, express_1.default)();
+app.use(express_1.default.json());
+// =====================================================================
+// 靜態檔案：UI（index.html 等）
+// =====================================================================
+const candidates = [
+    path_1.default.resolve(__dirname, '..', 'src', 'public'),
+    path_1.default.resolve(__dirname, 'public'),
+    path_1.default.resolve(__dirname, '..', 'public'),
+];
+const publicDir = candidates.find((p) => fs_1.default.existsSync(path_1.default.join(p, 'index.html'))) ?? candidates[0];
+app.use(express_1.default.static(publicDir));
+// =====================================================================
+// 全域共用狀態
+// =====================================================================
+const runner = new runner_1.TestRunner();
+// 每個測試最新狀態 / 結果
+const latestStatus = new Map();
+const latestResult = new Map();
+runner_1.testCases.forEach((tc) => latestStatus.set(tc.id, 'pending'));
+let isRunning = false;
+const sseClients = new Set();
+function broadcast(msg) {
+    const data = `data: ${JSON.stringify(msg)}\n\n`;
+    for (const res of sseClients) {
+        res.write(data);
+    }
+}
+runner.on('status', (p) => {
+    latestStatus.set(p.testId, p.status);
+    broadcast({ type: 'status', payload: p });
+});
+runner.on('log', (p) => {
+    broadcast({ type: 'log', payload: p });
+});
+runner.on('result', (p) => {
+    latestResult.set(p.testId, p.result);
+    broadcast({ type: 'result', payload: p });
+});
+runner.on('done', () => {
+    isRunning = false;
+    broadcast({ type: 'done', payload: {} });
+});
+// =====================================================================
+// API
+// =====================================================================
+app.get('/api/tests', (_req, res) => {
+    res.json({
+        baseURL: runner_1.BASE_URL,
+        tests: runner_1.testCases.map((tc) => ({
+            id: tc.id,
+            category: tc.category,
+            topic: tc.topic,
+            checkPoint: tc.checkPoint,
+            requiresLogin: !!tc.requiresLogin,
+            status: latestStatus.get(tc.id) ?? 'pending',
+            result: latestResult.get(tc.id) ?? null,
+        })),
+        isRunning,
+    });
+});
+app.get('/api/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
+    // 連線時補一次完整狀態
+    res.write(`data: ${JSON.stringify({
+        type: 'snapshot',
+        payload: runner_1.testCases.map((tc) => ({
+            id: tc.id,
+            status: latestStatus.get(tc.id) ?? 'pending',
+            result: latestResult.get(tc.id) ?? null,
+        })),
+    })}\n\n`);
+    sseClients.add(res);
+    req.on('close', () => sseClients.delete(res));
+});
+app.post('/api/run/:id', async (req, res) => {
+    if (isRunning) {
+        res.status(409).json({ error: '已有測試正在執行，請等待完成' });
+        return;
+    }
+    const tc = runner_1.testCases.find((t) => t.id === req.params.id);
+    if (!tc) {
+        res.status(404).json({ error: 'Test not found' });
+        return;
+    }
+    isRunning = true;
+    broadcast({ type: 'running', payload: { ids: [tc.id] } });
+    try {
+        const result = await runner.runOne(tc);
+        res.json({ result });
+    }
+    catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        res.status(500).json({ error: msg });
+    }
+    finally {
+        isRunning = false;
+        broadcast({ type: 'done', payload: {} });
+    }
+});
+app.post('/api/run-all', async (_req, res) => {
+    if (isRunning) {
+        res.status(409).json({ error: '已有測試正在執行，請等待完成' });
+        return;
+    }
+    isRunning = true;
+    broadcast({ type: 'running', payload: { ids: runner_1.testCases.map((t) => t.id) } });
+    // 重置所有 pending
+    runner_1.testCases.forEach((tc) => latestStatus.set(tc.id, 'pending'));
+    // 不阻塞回傳
+    res.json({ ok: true, total: runner_1.testCases.length });
+    runner
+        .runAll()
+        .catch((err) => {
+        broadcast({
+            type: 'log',
+            payload: { testId: 'global', msg: `runAll error: ${err}` },
+        });
+    })
+        .finally(() => {
+        isRunning = false;
+        broadcast({ type: 'done', payload: {} });
+    });
+});
+app.get('/api/credentials', (_req, res) => {
+    res.json(runner.getCredentials());
+});
+app.post('/api/credentials', (req, res) => {
+    const { username = '', password = '' } = req.body || {};
+    if (typeof username !== 'string' || typeof password !== 'string') {
+        res.status(400).json({ error: 'username / password 必須是字串' });
+        return;
+    }
+    runner.setCredentials({ username, password });
+    res.json(runner.getCredentials());
+});
+app.post('/api/stop', async (_req, res) => {
+    await runner.closeBrowser();
+    isRunning = false;
+    broadcast({ type: 'done', payload: {} });
+    res.json({ ok: true });
+});
+// =====================================================================
+// 啟動
+// =====================================================================
+app.listen(PORT, () => {
+    const url = `http://localhost:${PORT}`;
+    console.log('=================================================');
+    console.log('  QA 自動化驗證工具已啟動');
+    console.log(`  操作介面：${url}`);
+    console.log(`  測試目標：${runner_1.BASE_URL}`);
+    console.log(`  共 ${runner_1.testCases.length} 個測試案例`);
+    console.log('=================================================');
+});
+// 退出時優雅關閉瀏覽器
+const shutdown = async () => {
+    console.log('正在關閉瀏覽器…');
+    await runner.closeBrowser();
+    process.exit(0);
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

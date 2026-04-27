@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>QA 自動化驗證工具</title>
+    <style>
+      :root {
+        --bg: #f6f7fb;
+        --panel: #ffffff;
+        --border: #e3e6ee;
+        --text: #232a3a;
+        --muted: #6c7588;
+        --primary: #3b69ff;
+        --primary-dark: #2c52d4;
+        --success: #1ea97c;
+        --fail: #e2483a;
+        --running: #f1b033;
+        --skipped: #8e94a3;
+        --pending: #b8bdca;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang TC",
+          "Microsoft JhengHei", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        font-size: 14px;
+      }
+      header {
+        background: linear-gradient(135deg, #3b69ff 0%, #2c52d4 100%);
+        color: white;
+        padding: 18px 24px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.06);
+      }
+      header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+      header .meta { font-size: 12px; opacity: 0.85; }
+      .toolbar {
+        display: flex;
+        gap: 10px;
+        padding: 14px 24px;
+        background: var(--panel);
+        border-bottom: 1px solid var(--border);
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      button {
+        font-family: inherit;
+        font-size: 13px;
+        border: 1px solid var(--border);
+        background: var(--panel);
+        color: var(--text);
+        padding: 7px 14px;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: all 0.15s;
+      }
+      button:hover { background: #f0f3ff; border-color: var(--primary); }
+      button.primary {
+        background: var(--primary);
+        color: white;
+        border-color: var(--primary);
+      }
+      button.primary:hover { background: var(--primary-dark); }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+      .cred-group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+      .cred-group input {
+        font-family: inherit;
+        font-size: 13px;
+        padding: 6px 9px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        width: 160px;
+        background: var(--panel);
+      }
+      .cred-group input:focus {
+        outline: none;
+        border-color: var(--primary);
+        box-shadow: 0 0 0 2px rgba(59, 105, 255, 0.15);
+      }
+      .cred-group #credStatus.set { color: var(--success); font-weight: 500; }
+
+      main {
+        display: grid;
+        grid-template-columns: 1fr 380px;
+        gap: 14px;
+        padding: 14px 24px 0;
+      }
+      @media (max-width: 1100px) {
+        main { grid-template-columns: 1fr; }
+      }
+
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+
+      .summary {
+        padding: 12px 16px;
+        display: flex;
+        gap: 18px;
+        border-bottom: 1px solid var(--border);
+        font-size: 13px;
+      }
+      .summary span b { font-size: 16px; margin-right: 4px; }
+
+      table { width: 100%; border-collapse: collapse; }
+      thead th {
+        background: #fafbff;
+        text-align: left;
+        font-weight: 600;
+        font-size: 12px;
+        color: var(--muted);
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        position: sticky;
+        top: 0;
+        z-index: 1;
+      }
+      tbody td {
+        padding: 9px 12px;
+        border-bottom: 1px solid #f1f3f8;
+        vertical-align: middle;
+      }
+      tbody tr:hover { background: #fafbff; }
+      tr.category-row td {
+        background: #f0f3ff;
+        font-weight: 600;
+        color: var(--primary-dark);
+        padding: 8px 12px;
+        font-size: 12px;
+      }
+
+      .status-pill {
+        display: inline-block;
+        padding: 2px 9px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 500;
+        background: #eceef5;
+        color: var(--muted);
+        min-width: 56px;
+        text-align: center;
+      }
+      .status-pill.passed { background: #dff5ec; color: var(--success); }
+      .status-pill.failed { background: #fde3e0; color: var(--fail); }
+      .status-pill.running { background: #fdecd0; color: var(--running); }
+      .status-pill.skipped { background: #e7e9ef; color: var(--skipped); }
+
+      .tag {
+        display: inline-block;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 11px;
+        background: #fff4e0;
+        color: #b07a25;
+        margin-left: 4px;
+      }
+
+      .log-panel {
+        max-height: calc(100vh - 200px);
+        display: flex;
+        flex-direction: column;
+      }
+      .log-panel header {
+        background: #2c3140;
+        padding: 10px 14px;
+        font-size: 13px;
+      }
+      .log-list {
+        flex: 1;
+        overflow: auto;
+        background: #1b1f2a;
+        color: #d6dbe5;
+        font-family: "SF Mono", Menlo, Consolas, monospace;
+        font-size: 12px;
+        padding: 12px;
+        line-height: 1.55;
+      }
+      .log-list .line { white-space: pre-wrap; word-break: break-word; }
+      .log-list .line.fail { color: #ff8b80; }
+      .log-list .line.pass { color: #7be3b6; }
+      .log-list .line.run { color: #f3c780; }
+      .log-list .line.head { color: #82a6ff; font-weight: 600; margin-top: 6px; }
+
+      .checkpoint { color: var(--muted); font-size: 12px; }
+      .topic { font-weight: 500; }
+      .actions button { padding: 4px 10px; font-size: 12px; }
+
+      footer { padding: 12px 24px; color: var(--muted); font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <h1>🧪 QA 自動化驗證工具</h1>
+        <div class="meta" id="metaText">載入中…</div>
+      </div>
+      <div class="meta" id="connStatus">SSE 未連線</div>
+    </header>
+
+    <div class="toolbar">
+      <button class="primary" id="runAllBtn">▶ 執行全部測試</button>
+      <button id="stopBtn">■ 停止 / 重置</button>
+      <button id="clearLogBtn">清空 Log</button>
+      <span style="flex: 1"></span>
+      <div class="cred-group">
+        <label class="meta" for="credUser">測試帳號</label>
+        <input id="credUser" type="text" placeholder="手機 / Email" autocomplete="off" />
+        <input id="credPass" type="password" placeholder="密碼" autocomplete="off" />
+        <button id="saveCredsBtn">儲存</button>
+        <span class="meta" id="credStatus">尚未設定</span>
+      </div>
+    </div>
+
+    <main>
+      <div class="panel">
+        <div class="summary">
+          <span><b id="cntTotal">0</b>總計</span>
+          <span style="color: var(--success);"><b id="cntPassed">0</b>通過</span>
+          <span style="color: var(--fail);"><b id="cntFailed">0</b>失敗</span>
+          <span style="color: var(--running);"><b id="cntRunning">0</b>進行中</span>
+          <span style="color: var(--skipped);"><b id="cntSkipped">0</b>跳過</span>
+          <span><b id="cntPending">0</b>待測</span>
+        </div>
+        <div style="max-height: calc(100vh - 250px); overflow: auto;">
+          <table id="testTable">
+            <thead>
+              <tr>
+                <th style="width: 110px">類別</th>
+                <th>項目 / 檢查點</th>
+                <th style="width: 80px">狀態</th>
+                <th style="width: 80px">操作</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel log-panel">
+        <header>📜 即時 Log</header>
+        <div class="log-list" id="logList"></div>
+      </div>
+    </main>
+
+    <footer>測試目標：<span id="baseUrl">…</span></footer>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const tbody = document.querySelector('#testTable tbody');
+      const logList = $('logList');
+      let testsById = new Map();
+
+      function statusLabel(s) {
+        return {
+          pending: '待測',
+          running: '進行中',
+          passed: '通過',
+          failed: '失敗',
+          skipped: '跳過',
+        }[s] || s;
+      }
+
+      function render(list) {
+        tbody.innerHTML = '';
+        let lastCategory = null;
+        for (const t of list) {
+          if (t.category !== lastCategory) {
+            const cr = document.createElement('tr');
+            cr.className = 'category-row';
+            cr.innerHTML = `<td colspan="4">${t.category}</td>`;
+            tbody.appendChild(cr);
+            lastCategory = t.category;
+          }
+          const tr = document.createElement('tr');
+          tr.dataset.id = t.id;
+          tr.innerHTML = `
+            <td>${escapeHtml(t.category)}</td>
+            <td>
+              <div class="topic">${escapeHtml(t.topic)}${t.requiresLogin ? '<span class="tag">需登入</span>' : ''}</div>
+              <div class="checkpoint">${escapeHtml(t.checkPoint)}</div>
+            </td>
+            <td><span class="status-pill ${t.status}">${statusLabel(t.status)}</span></td>
+            <td class="actions"><button data-run="${t.id}">執行</button></td>
+          `;
+          tbody.appendChild(tr);
+        }
+        updateSummary(list);
+      }
+
+      function updateRow(id, status) {
+        const row = tbody.querySelector(`tr[data-id="${cssEscape(id)}"]`);
+        if (!row) return;
+        const pill = row.querySelector('.status-pill');
+        pill.className = `status-pill ${status}`;
+        pill.textContent = statusLabel(status);
+        if (testsById.has(id)) testsById.get(id).status = status;
+        updateSummary([...testsById.values()]);
+      }
+
+      function updateSummary(list) {
+        const counts = { pending: 0, running: 0, passed: 0, failed: 0, skipped: 0 };
+        for (const t of list) counts[t.status] = (counts[t.status] || 0) + 1;
+        $('cntTotal').textContent = list.length;
+        $('cntPassed').textContent = counts.passed;
+        $('cntFailed').textContent = counts.failed;
+        $('cntRunning').textContent = counts.running;
+        $('cntSkipped').textContent = counts.skipped;
+        $('cntPending').textContent = counts.pending;
+      }
+
+      function pushLog(line, kind = '') {
+        const div = document.createElement('div');
+        div.className = `line ${kind}`;
+        div.textContent = line;
+        logList.appendChild(div);
+        logList.scrollTop = logList.scrollHeight;
+        // 限制最多 2000 行避免記憶體爆炸
+        while (logList.childElementCount > 2000) {
+          logList.removeChild(logList.firstChild);
+        }
+      }
+
+      function escapeHtml(s) {
+        return String(s).replace(/[&<>"']/g, (c) => ({
+          '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+        }[c]));
+      }
+      function cssEscape(s) {
+        return s.replace(/"/g, '\\"');
+      }
+
+      // 載入測試清單
+      async function loadTests() {
+        const r = await fetch('/api/tests');
+        const data = await r.json();
+        $('baseUrl').textContent = data.baseURL;
+        $('metaText').textContent = `共 ${data.tests.length} 個測試案例 · 目標：${data.baseURL}`;
+        testsById = new Map(data.tests.map((t) => [t.id, t]));
+        render(data.tests);
+      }
+
+      // 連接 SSE
+      function connectSSE() {
+        const es = new EventSource('/api/events');
+        es.onopen = () => { $('connStatus').textContent = 'SSE 已連線 ●'; };
+        es.onerror = () => { $('connStatus').textContent = 'SSE 中斷，重連中…'; };
+        es.onmessage = (ev) => {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'snapshot') {
+            for (const s of msg.payload) updateRow(s.id, s.status);
+          } else if (msg.type === 'status') {
+            const { testId, status } = msg.payload;
+            updateRow(testId, status);
+            if (status === 'running') {
+              const t = testsById.get(testId);
+              pushLog(`▶ 開始執行：${t ? t.topic + ' / ' + t.checkPoint : testId}`, 'head');
+            }
+          } else if (msg.type === 'log') {
+            const { testId, msg: m } = msg.payload;
+            pushLog(`  [${testId}] ${m}`, m.includes('❌') ? 'fail' : m.includes('✅') ? 'pass' : 'run');
+          } else if (msg.type === 'result') {
+            const { result } = msg.payload;
+            const t = testsById.get(result.id);
+            const tag = result.status === 'passed' ? 'pass' : result.status === 'failed' ? 'fail' : 'run';
+            pushLog(
+              `${result.status === 'passed' ? '✅' : result.status === 'failed' ? '❌' : '⏭'} 結果：${t?.topic ?? result.id} → ${statusLabel(result.status)}（${result.durationMs}ms）${result.error ? '\n   錯誤：' + result.error : ''}`,
+              tag,
+            );
+          } else if (msg.type === 'done') {
+            pushLog('— 測試流程結束 —', 'head');
+            $('runAllBtn').disabled = false;
+          } else if (msg.type === 'running') {
+            $('runAllBtn').disabled = true;
+          }
+        };
+      }
+
+      // 點擊執行
+      tbody.addEventListener('click', async (e) => {
+        const target = e.target;
+        if (target instanceof HTMLElement && target.dataset.run) {
+          const id = target.dataset.run;
+          target.disabled = true;
+          try {
+            await fetch(`/api/run/${encodeURIComponent(id)}`, { method: 'POST' });
+          } finally {
+            target.disabled = false;
+          }
+        }
+      });
+
+      $('runAllBtn').addEventListener('click', async () => {
+        $('runAllBtn').disabled = true;
+        pushLog('▶ 執行全部測試…', 'head');
+        await fetch('/api/run-all', { method: 'POST' });
+      });
+
+      $('stopBtn').addEventListener('click', async () => {
+        await fetch('/api/stop', { method: 'POST' });
+        pushLog('■ 已要求停止 / 重置（瀏覽器將關閉）', 'fail');
+      });
+
+      $('clearLogBtn').addEventListener('click', () => {
+        logList.innerHTML = '';
+      });
+
+      // ---- 測試帳號管理 ----
+      async function loadCredentials() {
+        try {
+          const r = await fetch('/api/credentials');
+          const d = await r.json();
+          if (d.username) $('credUser').value = d.username;
+          updateCredStatus(d.username, d.hasPassword);
+        } catch (e) { /* ignore */ }
+      }
+      function updateCredStatus(username, hasPassword) {
+        const el = $('credStatus');
+        if (username && hasPassword) {
+          el.textContent = `已設定（${username}）`;
+          el.classList.add('set');
+        } else {
+          el.textContent = '尚未設定（需登入的測試會自動跳過）';
+          el.classList.remove('set');
+        }
+      }
+      $('saveCredsBtn').addEventListener('click', async () => {
+        const username = $('credUser').value.trim();
+        const password = $('credPass').value;
+        const r = await fetch('/api/credentials', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          updateCredStatus(d.username, d.hasPassword);
+          pushLog(`✅ 已儲存測試帳號：${username || '(空)'}`, 'pass');
+        } else {
+          pushLog('❌ 儲存帳號失敗', 'fail');
+        }
+      });
+
+      loadTests().then(loadCredentials).then(connectSSE);
+    </script>
+  </body>
+</html>
