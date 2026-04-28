@@ -56,8 +56,24 @@ const PROFILE_ITEMS: ProfileItem[] = [
     id: 'profile.info',
     topic: '個人資料',
     checkPoint: '頁面正確',
-    entry: [':text-matches("個人資料|Personal Info|個人信息", "i")'],
-    expect: [':text-matches("暱稱|生日|Email|手機", "i")'],
+    // 入口：個人中心頂部 TopInfo 右側的箭頭 icon
+    //   來源：ok-web/src/pages/Personal-Center/Personal-Profile/mobile/
+    //         PersonalCenterHeader/TopInfo/index.tsx:232
+    //   <div class={styles.iconArrow} onClick={handleNavigation}>
+    //     <OKImage src="leftSidebar_arrow_right.png" />
+    //   </div>
+    //   handleNavigation → navigate("/m/user/profile")
+    entry: [
+      '[class*="iconArrow"]:has(img[src*="leftSidebar_arrow_right"])',
+      'img[src*="leftSidebar_arrow_right"]',
+      '[class*="iconArrow"]',
+    ],
+    // 進到 /m/user/profile 後應該看到使用者資料欄位
+    expect: [
+      ':text-matches("暱稱|姓名|生日|Email|手機|Nickname|Birthday|Phone", "i")',
+      '[class*="profileForm"]',
+      '[class*="userInfo"]',
+    ],
     requiresLogin: true,
   },
   {
@@ -118,8 +134,29 @@ const PROFILE_ITEMS: ProfileItem[] = [
     id: 'profile.transactions',
     topic: '資金明細',
     checkPoint: '頁面正確',
-    entry: [':text-matches("資金明細|交易記錄|Transaction", "i")'],
-    expect: [':text-matches("金額|交易|時間|類型", "i")'],
+    // 入口：個人中心 MenuItem 列表裡 name="Fund Details" 那格
+    //   來源：ok-web/src/pages/Personal-Center/Personal-Profile/mobile/
+    //         PersonalCenterHeader/MenuItem/MenuItemContent.tsx:69
+    //   <div class={styles.menuItem} onClick={...goLink(item)}>
+    //     <div class={styles.contentWrapper}>
+    //       <div class={styles.icon}><OKImage src="Personal-Center_menu_2.png" /></div>
+    //       <div class={styles.name}>Fund Details</div>   ← B413
+    //     </div>
+    //   </div>
+    //   點擊後 navigate("/user/transfer-record")
+    // 注意：[class*="menuItem"] 會同時命中外層的 menuItemWrapper（因為它含有
+    // "menuItem" 子字串）；點到 wrapper 的中心點會落在錯誤的 item 上。
+    // 解法：用 contentWrapper 為主、輔以 :not([class*="Wrapper"]) 排除外層。
+    entry: [
+      '[class*="contentWrapper"]:text-matches("fund\\s+details", "i")',
+      '[class*="menuItem"]:not([class*="Wrapper"]):text-matches("fund\\s+details", "i")',
+      '[class*="name"]:text-matches("^\\s*fund\\s+details\\s*$", "i")',
+    ],
+    expect: [
+      ':text-matches("Transfer|Amount|Type|Time|金額|時間|類型|交易", "i")',
+      '[class*="transferRecord"]',
+      '[class*="recordList"]',
+    ],
     requiresLogin: true,
   },
   {
@@ -134,8 +171,19 @@ const PROFILE_ITEMS: ProfileItem[] = [
     id: 'profile.coupons',
     topic: '我的優惠券',
     checkPoint: '頁面正確',
-    entry: [':text-matches("我的優惠券|優惠券|Coupon", "i")'],
-    expect: [':text-matches("優惠券|Coupon|未使用|Used", "i")'],
+    // 入口：個人中心 MenuItem，i18n P635="My voucher"。
+    // 畫面可能用 text-transform:capitalize 顯示為「My Voucher」；DOM 仍是小寫，
+    // 但保險起見用 text-matches + i flag 做大小寫不敏感比對。
+    entry: [
+      '[class*="contentWrapper"]:text-matches("my voucher", "i")',
+      '[class*="menuItem"]:not([class*="Wrapper"]):text-matches("my voucher", "i")',
+      '[class*="name"]:text-matches("^\\s*my voucher\\s*$", "i")',
+    ],
+    expect: [
+      ':text-matches("Voucher|Coupon|Unused|Used|Expired|優惠券|未使用", "i")',
+      '[class*="voucher"]',
+      '[class*="coupon"]',
+    ],
     requiresLogin: true,
   },
   {
@@ -156,8 +204,17 @@ const PROFILE_ITEMS: ProfileItem[] = [
     id: 'profile.redeem',
     topic: '兌換碼',
     checkPoint: '頁面正確',
-    entry: [':text-matches("兌換碼|兑换码|Redeem Code", "i")'],
-    expect: [':text-matches("兌換|Redeem", "i")', 'input[placeholder*="兌換" i]'],
+    // 入口：個人中心 MenuItem，name="Redeem"（大小寫不敏感）
+    entry: [
+      '[class*="contentWrapper"]:text-matches("^\\s*redeem\\s*$", "i")',
+      '[class*="menuItem"]:not([class*="Wrapper"]):text-matches("^\\s*redeem\\s*$", "i")',
+      '[class*="name"]:text-matches("^\\s*redeem\\s*$", "i")',
+    ],
+    expect: [
+      ':text-matches("Redeem|Code|兌換", "i")',
+      'input[placeholder*="code" i]',
+      'input[placeholder*="兌換" i]',
+    ],
     requiresLogin: true,
   },
   {
@@ -194,8 +251,17 @@ const PROFILE_ITEMS: ProfileItem[] = [
     id: 'profile.self-restriction',
     topic: '自我限制',
     checkPoint: '頁面正確',
-    entry: [':text-matches("自我限制|Self.?Restriction|自我約束", "i")'],
-    expect: [':text-matches("限制|限額|Restriction|限制日|Period", "i")'],
+    // 入口：個人中心 MenuItem，name="Self-Limitation"（大小寫不敏感）
+    entry: [
+      '[class*="contentWrapper"]:text-matches("self-limitation", "i")',
+      '[class*="menuItem"]:not([class*="Wrapper"]):text-matches("self-limitation", "i")',
+      '[class*="name"]:text-matches("^\\s*self-limitation\\s*$", "i")',
+    ],
+    expect: [
+      ':text-matches("Self.?Limitation|Period|Limit|限制|限額", "i")',
+      '[class*="selfLimitation"]',
+      '[class*="restriction"]',
+    ],
     requiresLogin: true,
   },
   {
@@ -223,9 +289,16 @@ const PROFILE_ITEMS: ProfileItem[] = [
     id: 'profile.logout',
     topic: '退出登錄',
     checkPoint: '正確退出',
-    entry: [':text-matches("退出登錄|登出|Logout|Sign out", "i")'],
+    // 入口：個人中心 MenuItem，name="Log Out"（容許 "logout" / "log out" 各種大小寫變體）
+    entry: [
+      '[class*="contentWrapper"]:text-matches("^\\s*log\\s*out\\s*$", "i")',
+      '[class*="menuItem"]:not([class*="Wrapper"]):text-matches("^\\s*log\\s*out\\s*$", "i")',
+      '[class*="name"]:text-matches("^\\s*log\\s*out\\s*$", "i")',
+    ],
+    // 退出後應回到 guest 狀態：FloatLoginBar 重新顯示「登入」按鈕
     expect: [
-      ':text-matches("登入|Login", "i")',
+      'button[class*="loginBtn"]',
+      ':text-matches("Login|登入", "i")',
     ],
     requiresLogin: true,
   },

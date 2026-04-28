@@ -1,4 +1,7 @@
 "use strict";
+var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.TestRunner = exports.testCases = exports.SkipTest = exports.USER_AGENT = exports.VIEWPORT = exports.SLOW_MO = exports.HEADLESS = exports.BASE_URL = void 0;
 exports.gotoHome = gotoHome;
@@ -9,8 +12,9 @@ exports.firstVisible = firstVisible;
 exports.expectVisible = expectVisible;
 const playwright_1 = require("playwright");
 const events_1 = require("events");
+const fs_1 = __importDefault(require("fs"));
+const path_1 = __importDefault(require("path"));
 const header_test_1 = require("./tests/header.test");
-const login_test_1 = require("./tests/login.test");
 const homepage_test_1 = require("./tests/homepage.test");
 const profile_test_1 = require("./tests/profile.test");
 const sports_game_test_1 = require("./tests/sports-game.test");
@@ -25,9 +29,9 @@ exports.SLOW_MO = 400;
 // 主流程文件以 H5 行動版為主，預設使用 iPhone 模擬
 exports.VIEWPORT = playwright_1.devices['iPhone 13'].viewport;
 exports.USER_AGENT = playwright_1.devices['iPhone 13'].userAgent;
-// 測試帳號預設讀環境變數，但可由 UI 動態覆寫（透過 TestRunner.setCredentials）
-const ENV_USERNAME = process.env.QA_USERNAME ?? '';
-const ENV_PASSWORD = process.env.QA_PASSWORD ?? '';
+// 登入工作階段（cookies + localStorage）儲存到專案根目錄。
+// 重啟工具後仍會自動載入，免重新登入；可透過 UI「清除登入」刪除。
+const AUTH_STATE_PATH = path_1.default.resolve(process.cwd(), '.qa-auth-state.json');
 /**
  * 測試從內部主動標記為 skipped 用的 sentinel 例外。
  * 例：後台條件未開啟（pointSystemOpen 關了 → Points Mall 不會出現），
@@ -47,7 +51,6 @@ exports.SkipTest = SkipTest;
 // =====================================================================
 exports.testCases = [
     ...header_test_1.headerTests,
-    ...login_test_1.loginTests,
     ...homepage_test_1.homepageTests,
     ...profile_test_1.profileTests,
     ...sports_game_test_1.sportsGameTests,
@@ -59,10 +62,9 @@ class TestRunner extends events_1.EventEmitter {
         super(...arguments);
         this.browser = null;
         this.context = null;
-        this.creds = {
-            username: ENV_USERNAME,
-            password: ENV_PASSWORD,
-        };
+        this.page = null;
+        /** runAll 用：被外部要求中止 */
+        this.stopRequested = false;
     }
     on(event, listener) {
         return super.on(event, listener);
@@ -70,18 +72,51 @@ class TestRunner extends events_1.EventEmitter {
     emit(event, ...args) {
         return super.emit(event, ...args);
     }
-    setCredentials(c) {
-        this.creds = { username: c.username ?? '', password: c.password ?? '' };
+    /** 通知執行迴圈在下個測試前停下；不會強制中斷目前正在跑的測試。 */
+    requestStop() {
+        this.stopRequested = true;
     }
-    getCredentials() {
-        return { username: this.creds.username, hasPassword: !!this.creds.password };
+    /** 是否有已儲存的登入工作階段檔（cookies + localStorage） */
+    hasAuthState() {
+        return fs_1.default.existsSync(AUTH_STATE_PATH);
+    }
+    /** 把目前 context 的 cookies + localStorage 存到磁碟，供下次啟動使用 */
+    async saveAuthState() {
+        if (!this.context) {
+            throw new Error('瀏覽器尚未啟動，無法儲存登入工作階段。請先執行任何一個測試或開啟登入頁。');
+        }
+        await this.context.storageState({ path: AUTH_STATE_PATH });
+    }
+    /** 刪除已儲存的登入工作階段檔。若有目前 context 則一併清掉 cookies。 */
+    async clearAuthState() {
+        if (fs_1.default.existsSync(AUTH_STATE_PATH)) {
+            fs_1.default.unlinkSync(AUTH_STATE_PATH);
+        }
+        if (this.context) {
+            await this.context.clearCookies().catch(() => undefined);
+        }
     }
     async ensureBrowser() {
+        // 若 QA 手動關掉 Playwright 視窗，browser 變 disconnected，但 ref 還在；
+        // 在這先清掉，下面就會自動重建。
+        if (this.browser && !this.browser.isConnected()) {
+            this.browser = null;
+            this.context = null;
+            this.page = null;
+        }
         if (!this.browser) {
             this.browser = await playwright_1.chromium.launch({
                 headless: exports.HEADLESS,
                 slowMo: exports.SLOW_MO,
             });
+            this.browser.on('disconnected', () => {
+                this.browser = null;
+                this.context = null;
+                this.page = null;
+            });
+            // 重建 browser → context / page 一定也得重來
+            this.context = null;
+            this.page = null;
         }
         if (!this.context) {
             this.context = await this.browser.newContext({
@@ -89,11 +124,67 @@ class TestRunner extends events_1.EventEmitter {
                 userAgent: exports.USER_AGENT,
                 locale: 'zh-TW',
                 ignoreHTTPSErrors: true,
+                // 若磁碟上有上次儲存的工作階段就直接載入（cookies + localStorage）
+                storageState: this.hasAuthState() ? AUTH_STATE_PATH : undefined,
             });
+            this.context.on('close', () => {
+                this.context = null;
+                this.page = null;
+            });
+            // context 重建 → page 也得換
+            this.page = null;
         }
         return this.context;
     }
+    /**
+     * 取得「整個工具共用」的 page。整套測試只用同一個 page，
+     * 這樣登入狀態、PAGCOR 同意彈窗、URL 等都會自然累積，避免每個 test
+     * 都要重新登入導致被反詐機制擋下。
+     *
+     * 容錯：若 context 已被外部關閉但 ref 還沒被事件清掉（例如 disconnect
+     * 事件還在排隊），newPage 會丟「Target page, context or browser has been closed」。
+     * 偵測到就強制把 browser/context/page 全部歸零後重建一次。
+     */
+    async ensurePage() {
+        if (this.page && !this.page.isClosed())
+            return this.page;
+        try {
+            const context = await this.ensureBrowser();
+            this.page = await context.newPage();
+        }
+        catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (/closed|disconnected|Target.*page.*context.*browser/i.test(msg)) {
+                // 強制全部重建
+                this.page = null;
+                this.context = null;
+                if (this.browser) {
+                    await this.browser.close().catch(() => undefined);
+                    this.browser = null;
+                }
+                const context = await this.ensureBrowser();
+                this.page = await context.newPage();
+            }
+            else {
+                throw err;
+            }
+        }
+        this.page.setDefaultTimeout(15000);
+        this.page.setDefaultNavigationTimeout(30000);
+        return this.page;
+    }
+    /** 開一個 Playwright 視窗讓 QA 手動登入（不會自動關閉） */
+    async openManualLogin() {
+        const page = await this.ensurePage();
+        await page.goto(exports.BASE_URL, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+    }
     async closeBrowser() {
+        // 同時通知 runAll 中止，避免下一個測試又把瀏覽器拉起來
+        this.stopRequested = true;
+        if (this.page) {
+            await this.page.close().catch(() => undefined);
+            this.page = null;
+        }
         if (this.context) {
             await this.context.close().catch(() => undefined);
             this.context = null;
@@ -112,8 +203,10 @@ class TestRunner extends events_1.EventEmitter {
         };
         this.emit('status', { testId: testCase.id, status: 'running' });
         const start = Date.now();
-        if (testCase.requiresLogin && (!this.creds.username || !this.creds.password)) {
-            log('尚未設定測試帳號／密碼（請在工具上方填寫），此測試需登入，已跳過。');
+        // 需登入的測試：必須先儲存過登入工作階段才放行
+        if (testCase.requiresLogin && !this.hasAuthState()) {
+            log('尚未儲存登入工作階段，此測試需登入，已跳過。');
+            log('提示：請點工具上方「🪟 開啟手動登入」完成登入後再點「💾 儲存工作階段」。');
             const result = {
                 id: testCase.id,
                 status: 'skipped',
@@ -124,18 +217,13 @@ class TestRunner extends events_1.EventEmitter {
             this.emit('result', { testId: testCase.id, result });
             return result;
         }
-        let page = null;
         try {
-            const context = await this.ensureBrowser();
-            page = await context.newPage();
-            page.setDefaultTimeout(15000);
-            page.setDefaultNavigationTimeout(30000);
+            // 整套測試共用同一個 page；若已有 page 就直接用，這樣登入狀態會持續到下一個 test。
+            const page = await this.ensurePage();
             log(`開啟測試: ${testCase.category} / ${testCase.topic} → ${testCase.checkPoint}`);
             await testCase.run(page, {
                 baseURL: exports.BASE_URL,
                 log,
-                username: this.creds.username,
-                password: this.creds.password,
             });
             log('測試通過 ✅');
             const result = {
@@ -175,15 +263,17 @@ class TestRunner extends events_1.EventEmitter {
             this.emit('result', { testId: testCase.id, result });
             return result;
         }
-        finally {
-            if (page) {
-                await page.close().catch(() => undefined);
-            }
-        }
+        // 不在 finally 關 page — 讓登入狀態 / Cookie / DOM 自然延續到下個 test，
+        // 若需要重置，QA 可在 UI 點「停止／重置」按鈕（呼叫 closeBrowser）。
     }
     async runAll() {
+        this.stopRequested = false;
         const results = [];
         for (const tc of exports.testCases) {
+            if (this.stopRequested) {
+                // 把還沒跑到的測試保留在 pending（不動），讓 QA 看得到哪些被中止
+                break;
+            }
             const r = await this.runOne(tc);
             results.push(r);
         }

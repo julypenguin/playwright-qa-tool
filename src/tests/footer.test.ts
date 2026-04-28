@@ -7,7 +7,7 @@ import {
 } from '../runner';
 
 // =====================================================================
-// Footer + 本周需求同步（PDF 第四頁）
+// Footer 區塊
 // =====================================================================
 
 const FOOTER_SELECTORS = [
@@ -45,27 +45,4 @@ export const footerTests: TestCase[] = [
       }
     },
   },
-
-  // 本周需求同步：PDF 第四頁列出的功能名稱，當作待人工檢查的提示性測試
-  ...[
-    '游戏挑戰賽 - 常規游戏維度',
-    'Acewin 廠商 jackpot 輪播',
-    'WOWGames 每日簽到活動彈窗 - 文案調整',
-    '前台 - VIP Club 獎勵調整',
-    'VP 游戏預約活動',
-    '前台 - 彈窗提示語調整',
-    '彈窗展示優化',
-    '體育規則文案更新',
-    '前端界面時間相關文案修改',
-    'okbet 排行榜新增 ID 跳轉',
-  ].map<TestCase>((name, idx) => ({
-    id: `weekly.${idx}`,
-    category: '本周需求同步',
-    topic: name,
-    checkPoint: '此項屬於本周需求，需人工目視檢查（測試僅驗證頁面可開）',
-    async run(page: Page, ctx: TestContext) {
-      await gotoHome(page, ctx);
-      ctx.log(`本周需求項目「${name}」需依規格手動驗證；自動化僅確認首頁正常載入。`);
-    },
-  })),
 ];

@@ -156,21 +156,42 @@ app.post('/api/run-all', async (_req: Request, res: Response) => {
     });
 });
 
-app.get('/api/credentials', (_req: Request, res: Response) => {
-  res.json(runner.getCredentials());
+// ---- 登入工作階段（cookies + localStorage）----
+app.get('/api/auth/status', (_req: Request, res: Response) => {
+  res.json({ hasState: runner.hasAuthState() });
 });
 
-app.post('/api/credentials', (req: Request, res: Response) => {
-  const { username = '', password = '' } = req.body || {};
-  if (typeof username !== 'string' || typeof password !== 'string') {
-    res.status(400).json({ error: 'username / password 必須是字串' });
-    return;
+app.post('/api/auth/open', async (_req: Request, res: Response) => {
+  // 開一個 Playwright 視窗到首頁，讓 QA 在裡面手動完成登入；不會自動關閉。
+  try {
+    await runner.openManualLogin();
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
   }
-  runner.setCredentials({ username, password });
-  res.json(runner.getCredentials());
+});
+
+app.post('/api/auth/save', async (_req: Request, res: Response) => {
+  try {
+    await runner.saveAuthState();
+    res.json({ ok: true, hasState: runner.hasAuthState() });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.post('/api/auth/clear', async (_req: Request, res: Response) => {
+  try {
+    await runner.clearAuthState();
+    res.json({ ok: true, hasState: runner.hasAuthState() });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.post('/api/stop', async (_req: Request, res: Response) => {
+  // 先通知 runAll 不要再進下一個測試，再關掉瀏覽器把當前測試中斷掉。
+  runner.requestStop();
   await runner.closeBrowser();
   isRunning = false;
   broadcast({ type: 'done', payload: {} });

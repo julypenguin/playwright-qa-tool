@@ -68,22 +68,13 @@
       button.primary:hover { background: var(--primary-dark); }
       button:disabled { opacity: 0.5; cursor: not-allowed; }
 
-      .cred-group { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-      .cred-group input {
-        font-family: inherit;
-        font-size: 13px;
-        padding: 6px 9px;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        width: 160px;
-        background: var(--panel);
+      .auth-group {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        padding: 0 8px;
       }
-      .cred-group input:focus {
-        outline: none;
-        border-color: var(--primary);
-        box-shadow: 0 0 0 2px rgba(59, 105, 255, 0.15);
-      }
-      .cred-group #credStatus.set { color: var(--success); font-weight: 500; }
+      .auth-group #authStatus.set { color: var(--success); font-weight: 500; }
 
       main {
         display: grid;
@@ -211,12 +202,17 @@
       <button id="stopBtn">■ 停止 / 重置</button>
       <button id="clearLogBtn">清空 Log</button>
       <span style="flex: 1"></span>
-      <div class="cred-group">
-        <label class="meta" for="credUser">測試帳號</label>
-        <input id="credUser" type="text" placeholder="手機 / Email" autocomplete="off" />
-        <input id="credPass" type="password" placeholder="密碼" autocomplete="off" />
-        <button id="saveCredsBtn">儲存</button>
-        <span class="meta" id="credStatus">尚未設定</span>
+      <div class="auth-group">
+        <button id="openLoginBtn" title="開一個 Playwright 視窗，由你手動登入（含驗證碼）">
+          🪟 開啟手動登入
+        </button>
+        <button id="saveAuthBtn" title="把目前的登入狀態（cookies + localStorage）存到磁碟，下次重啟也免重登">
+          💾 儲存工作階段
+        </button>
+        <button id="clearAuthBtn" title="清除已儲存的登入工作階段">
+          🗑 清除
+        </button>
+        <span class="meta" id="authStatus">未儲存</span>
       </div>
     </div>
 
@@ -413,43 +409,54 @@
         logList.innerHTML = '';
       });
 
-      // ---- 測試帳號管理 ----
-      async function loadCredentials() {
+      // ---- 登入工作階段（cookies + localStorage 持久化）----
+      async function loadAuthStatus() {
         try {
-          const r = await fetch('/api/credentials');
+          const r = await fetch('/api/auth/status');
           const d = await r.json();
-          if (d.username) $('credUser').value = d.username;
-          updateCredStatus(d.username, d.hasPassword);
+          updateAuthStatus(d.hasState);
         } catch (e) { /* ignore */ }
       }
-      function updateCredStatus(username, hasPassword) {
-        const el = $('credStatus');
-        if (username && hasPassword) {
-          el.textContent = `已設定（${username}）`;
+      function updateAuthStatus(hasState) {
+        const el = $('authStatus');
+        if (hasState) {
+          el.textContent = '已儲存（重啟工具仍有效）';
           el.classList.add('set');
         } else {
-          el.textContent = '尚未設定（需登入的測試會自動跳過）';
+          el.textContent = '未儲存';
           el.classList.remove('set');
         }
       }
-      $('saveCredsBtn').addEventListener('click', async () => {
-        const username = $('credUser').value.trim();
-        const password = $('credPass').value;
-        const r = await fetch('/api/credentials', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password }),
-        });
+      $('openLoginBtn').addEventListener('click', async () => {
+        pushLog('🪟 開啟 Playwright 視窗到首頁；請在視窗內手動完成登入（含驗證碼）。', 'head');
+        const r = await fetch('/api/auth/open', { method: 'POST' });
+        if (!r.ok) {
+          const d = await r.json().catch(() => ({}));
+          pushLog(`❌ 開啟失敗：${d.error ?? r.status}`, 'fail');
+        }
+      });
+      $('saveAuthBtn').addEventListener('click', async () => {
+        const r = await fetch('/api/auth/save', { method: 'POST' });
         if (r.ok) {
           const d = await r.json();
-          updateCredStatus(d.username, d.hasPassword);
-          pushLog(`✅ 已儲存測試帳號：${username || '(空)'}`, 'pass');
+          updateAuthStatus(d.hasState);
+          pushLog('💾 已儲存登入工作階段（重啟工具後仍有效）。', 'pass');
         } else {
-          pushLog('❌ 儲存帳號失敗', 'fail');
+          const d = await r.json().catch(() => ({}));
+          pushLog(`❌ 儲存失敗：${d.error ?? '請先點「開啟手動登入」並完成登入。'}`, 'fail');
+        }
+      });
+      $('clearAuthBtn').addEventListener('click', async () => {
+        if (!confirm('確定要清除已儲存的登入工作階段嗎？')) return;
+        const r = await fetch('/api/auth/clear', { method: 'POST' });
+        if (r.ok) {
+          const d = await r.json();
+          updateAuthStatus(d.hasState);
+          pushLog('🗑 已清除登入工作階段。', 'run');
         }
       });
 
-      loadTests().then(loadCredentials).then(connectSSE);
+      loadTests().then(loadAuthStatus).then(connectSSE);
     </script>
   </body>
 </html>
