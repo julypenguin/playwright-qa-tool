@@ -7,7 +7,7 @@ const express_1 = __importDefault(require("express"));
 const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const runner_1 = require("./runner");
-const PORT = 3210;
+const PORT = Number(process.env.PORT) || 3210;
 const app = (0, express_1.default)();
 app.use(express_1.default.json());
 // =====================================================================
@@ -205,7 +205,7 @@ app.post('/api/stop', async (_req, res) => {
 // =====================================================================
 // 啟動
 // =====================================================================
-app.listen(PORT, () => {
+const httpServer = app.listen(PORT, () => {
     const url = `http://localhost:${PORT}`;
     console.log('=================================================');
     console.log('  QA 自動化驗證工具已啟動');
@@ -213,6 +213,22 @@ app.listen(PORT, () => {
     console.log(`  目前目標：${runner.getBaseUrl()}`);
     console.log(`  共 ${runner_1.testCases.length} 個測試案例`);
     console.log('=================================================');
+});
+// 友善的 port 衝突訊息（避免噴 stack trace 嚇到 QA）
+httpServer.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+        console.error('');
+        console.error(`[X] Port ${PORT} 已被其他程式佔用。`);
+        console.error('    可能是上一次的工具還在跑，請：');
+        console.error('    - macOS / Linux:  kill $(lsof -t -i :' + PORT + ')');
+        console.error('    - Windows:        netstat -ano | findstr :' + PORT);
+        console.error('                      然後 taskkill /F /PID <顯示的 PID>');
+        console.error('');
+        console.error(`    或用其他 port：PORT=3211 npm start`);
+        console.error('');
+        process.exit(1);
+    }
+    throw err;
 });
 // 退出時優雅關閉瀏覽器
 const shutdown = async () => {
