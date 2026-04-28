@@ -1,43 +1,78 @@
-@echo off
-chcp 65001 > nul
-setlocal
+﻿@echo off
+chcp 65001 >/dev/null 2>&1
+setlocal EnableExtensions
 cd /d "%~dp0"
 
-set PORT=3210
+set "PORT=3210"
 
 echo ===================================================
-echo   QA 自動化驗證工具
+echo   QA Test Tool (Dev Mode)
 echo ===================================================
+echo.
 
-where node >nul 2>nul
+echo [*] Checking node.exe...
+where node >/dev/null 2>/dev/null
 if errorlevel 1 (
-    echo [X] 找不到 Node.js，請先到 https://nodejs.org/ 下載安裝。
+    echo.
+    echo [X] Node.js NOT found. Please install LTS from https://nodejs.org/
+    pause
+    exit /b 1
+)
+node --version
+if errorlevel 1 (
+    echo.
+    echo [X] node.exe failed to run. Possible reasons:
+    echo     1. Windows SmartScreen / Defender blocked it
+    echo     2. Corporate antivirus quarantined it
+    echo     3. Path contains special characters - try a plain English path
+    echo.
+    echo     Fix: double-click "unblock.bat" first, then try again.
     pause
     exit /b 1
 )
 
 if not exist "node_modules" (
-    echo [*] 第一次啟動，安裝依賴中...
+    echo.
+    echo [*] First time setup - installing dependencies (~30s)...
     call npm install
+    if errorlevel 1 (
+        echo [X] npm install failed.
+        pause
+        exit /b 1
+    )
 )
 
 if not exist "%USERPROFILE%\AppData\Local\ms-playwright\chromium-*" (
-    echo [*] 下載 Playwright Chromium 瀏覽器...
+    echo.
+    echo [*] Downloading Playwright Chromium browser (~1-2 min, 250MB)...
     call npx playwright install chromium
+    if errorlevel 1 (
+        echo [X] playwright install failed.
+        pause
+        exit /b 1
+    )
 )
 
-echo [*] 編譯 TypeScript...
+echo.
+echo [*] Building TypeScript...
 call npm run build
+if errorlevel 1 (
+    echo [X] Build failed.
+    pause
+    exit /b 1
+)
 
-echo [*] 啟動伺服器...
-start "QA Tool Server" /MIN cmd /c "node dist\server.js"
+echo.
+echo [*] Starting server (a new window will open)...
+start "QA Tool Server" cmd /k "node dist\server.js"
 
-timeout /t 2 /nobreak >nul
+timeout /t 2 /nobreak >/dev/null
 start "" "http://localhost:%PORT%"
 
 echo.
-echo [OK] 工具已啟動，瀏覽器應該會自動開啟：
-echo      http://localhost:%PORT%
+echo [OK] Tool started: http://localhost:%PORT%
+echo     Server window title: "QA Tool Server" (keep it open).
 echo.
-echo 關閉「QA Tool Server」視窗即可停止工具。
+echo Close the "QA Tool Server" window to stop.
+echo.
 pause
