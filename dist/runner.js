@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.TestRunner = exports.testCases = exports.SkipTest = exports.USER_AGENT = exports.VIEWPORT = exports.SLOW_MO = exports.HEADLESS = exports.BASE_URL = void 0;
+exports.TestRunner = exports.testCases = exports.SkipTest = exports.USER_AGENT = exports.VIEWPORT = exports.SLOW_MO = exports.HEADLESS = exports.DEFAULT_BASE_URL = exports.BASE_URLS = void 0;
 exports.gotoHome = gotoHome;
 exports.waitAndDismissPopups = waitAndDismissPopups;
 exports.dismissAgeGate = dismissAgeGate;
@@ -23,15 +23,48 @@ const footer_test_1 = require("./tests/footer.test");
 // =====================================================================
 // 基本設定
 // =====================================================================
-exports.BASE_URL = 'https://okbet-v1.cxsport.net/';
+// 可在 UI 下拉切換的測試目標清單（第一筆是預設值）
+exports.BASE_URLS = [
+    'https://okbet-v1.cxsport.net/',
+    'https://phuat.abaoooiap.com/',
+];
+exports.DEFAULT_BASE_URL = exports.BASE_URLS[0];
 exports.HEADLESS = false;
 exports.SLOW_MO = 400;
 // 主流程文件以 H5 行動版為主，預設使用 iPhone 模擬
 exports.VIEWPORT = playwright_1.devices['iPhone 13'].viewport;
 exports.USER_AGENT = playwright_1.devices['iPhone 13'].userAgent;
-// 登入工作階段（cookies + localStorage）儲存到專案根目錄。
-// 重啟工具後仍會自動載入，免重新登入；可透過 UI「清除登入」刪除。
-const AUTH_STATE_PATH = path_1.default.resolve(process.cwd(), '.qa-auth-state.json');
+// 工具設定檔（記錄目前選的 baseURL，重啟後仍生效）
+const CONFIG_PATH = path_1.default.resolve(process.cwd(), '.qa-config.json');
+// 將 URL 轉成檔名安全字串，給「每個目標一份 auth state」用
+function urlToSlug(url) {
+    return url.replace(/^https?:\/\//, '').replace(/[^a-zA-Z0-9]/g, '_').replace(/_+$/, '');
+}
+function authStatePathFor(url) {
+    return path_1.default.resolve(process.cwd(), `.qa-auth-state-${urlToSlug(url)}.json`);
+}
+function loadConfigBaseUrl() {
+    try {
+        if (fs_1.default.existsSync(CONFIG_PATH)) {
+            const raw = JSON.parse(fs_1.default.readFileSync(CONFIG_PATH, 'utf-8'));
+            if (typeof raw?.baseURL === 'string' && exports.BASE_URLS.includes(raw.baseURL)) {
+                return raw.baseURL;
+            }
+        }
+    }
+    catch {
+        /* fall through to default */
+    }
+    return exports.DEFAULT_BASE_URL;
+}
+function saveConfigBaseUrl(url) {
+    try {
+        fs_1.default.writeFileSync(CONFIG_PATH, JSON.stringify({ baseURL: url }, null, 2));
+    }
+    catch {
+        /* ignore */
+    }
+}
 /**
  * 測試從內部主動標記為 skipped 用的 sentinel 例外。
  * 例：後台條件未開啟（pointSystemOpen 關了 → Points Mall 不會出現），
@@ -65,6 +98,8 @@ class TestRunner extends events_1.EventEmitter {
         this.page = null;
         /** runAll 用：被外部要求中止 */
         this.stopRequested = false;
+        /** 目前的測試目標 URL（可由 UI 切換） */
+        this.baseUrl = loadConfigBaseUrl();
     }
     on(event, listener) {
         return super.on(event, listener);
@@ -76,21 +111,44 @@ class TestRunner extends events_1.EventEmitter {
     requestStop() {
         this.stopRequested = true;
     }
-    /** 是否有已儲存的登入工作階段檔（cookies + localStorage） */
+    /** 取得目前 baseURL */
+    getBaseUrl() {
+        return this.baseUrl;
+    }
+    /** 取得可選 baseURL 清單 */
+    getAvailableBaseUrls() {
+        return exports.BASE_URLS;
+    }
+    /**
+     * 切換 baseURL；不同網站 cookies 不相容，會關掉 browser/context 重置，
+     * 之後下次跑測試會用新 URL 對應的 auth state 檔案重新建 context。
+     */
+    async setBaseUrl(url) {
+        if (!exports.BASE_URLS.includes(url)) {
+            throw new Error(`未知的目標 URL：${url}`);
+        }
+        if (url === this.baseUrl)
+            return;
+        await this.closeBrowser();
+        this.baseUrl = url;
+        saveConfigBaseUrl(this.baseUrl);
+    }
+    /** 是否有「目前 baseURL 對應」的已儲存登入工作階段 */
     hasAuthState() {
-        return fs_1.default.existsSync(AUTH_STATE_PATH);
+        return fs_1.default.existsSync(authStatePathFor(this.baseUrl));
     }
     /** 把目前 context 的 cookies + localStorage 存到磁碟，供下次啟動使用 */
     async saveAuthState() {
         if (!this.context) {
             throw new Error('瀏覽器尚未啟動，無法儲存登入工作階段。請先執行任何一個測試或開啟登入頁。');
         }
-        await this.context.storageState({ path: AUTH_STATE_PATH });
+        await this.context.storageState({ path: authStatePathFor(this.baseUrl) });
     }
     /** 刪除已儲存的登入工作階段檔。若有目前 context 則一併清掉 cookies。 */
     async clearAuthState() {
-        if (fs_1.default.existsSync(AUTH_STATE_PATH)) {
-            fs_1.default.unlinkSync(AUTH_STATE_PATH);
+        const p = authStatePathFor(this.baseUrl);
+        if (fs_1.default.existsSync(p)) {
+            fs_1.default.unlinkSync(p);
         }
         if (this.context) {
             await this.context.clearCookies().catch(() => undefined);
@@ -125,7 +183,7 @@ class TestRunner extends events_1.EventEmitter {
                 locale: 'zh-TW',
                 ignoreHTTPSErrors: true,
                 // 若磁碟上有上次儲存的工作階段就直接載入（cookies + localStorage）
-                storageState: this.hasAuthState() ? AUTH_STATE_PATH : undefined,
+                storageState: this.hasAuthState() ? authStatePathFor(this.baseUrl) : undefined,
             });
             this.context.on('close', () => {
                 this.context = null;
@@ -176,7 +234,7 @@ class TestRunner extends events_1.EventEmitter {
     /** 開一個 Playwright 視窗讓 QA 手動登入（不會自動關閉） */
     async openManualLogin() {
         const page = await this.ensurePage();
-        await page.goto(exports.BASE_URL, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+        await page.goto(this.baseUrl, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
     }
     async closeBrowser() {
         // 同時通知 runAll 中止，避免下一個測試又把瀏覽器拉起來
@@ -222,7 +280,7 @@ class TestRunner extends events_1.EventEmitter {
             const page = await this.ensurePage();
             log(`開啟測試: ${testCase.category} / ${testCase.topic} → ${testCase.checkPoint}`);
             await testCase.run(page, {
-                baseURL: exports.BASE_URL,
+                baseURL: this.baseUrl,
                 log,
             });
             log('測試通過 ✅');

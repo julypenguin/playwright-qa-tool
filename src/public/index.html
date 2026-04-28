@@ -76,6 +76,30 @@
       }
       .auth-group #authStatus.set { color: var(--success); font-weight: 500; }
 
+      .url-group {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        padding: 0 8px;
+        border-left: 1px solid var(--border);
+        margin-left: 4px;
+      }
+      .url-group select {
+        font-family: inherit;
+        font-size: 13px;
+        padding: 6px 9px;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        background: var(--panel);
+        color: var(--text);
+        cursor: pointer;
+      }
+      .url-group select:focus {
+        outline: none;
+        border-color: var(--primary);
+        box-shadow: 0 0 0 2px rgba(59, 105, 255, 0.15);
+      }
+
       main {
         display: grid;
         grid-template-columns: 1fr 380px;
@@ -201,6 +225,10 @@
       <button class="primary" id="runAllBtn">▶ 執行全部測試</button>
       <button id="stopBtn">■ 停止 / 重置</button>
       <button id="clearLogBtn">清空 Log</button>
+      <div class="url-group">
+        <label class="meta" for="baseUrlSelect">測試目標</label>
+        <select id="baseUrlSelect" title="切換要驗證的網站；切換時會自動關掉瀏覽器並改載對應的登入工作階段"></select>
+      </div>
       <span style="flex: 1"></span>
       <div class="auth-group">
         <button id="openLoginBtn" title="開一個 Playwright 視窗，由你手動登入（含驗證碼）">
@@ -340,9 +368,43 @@
         const data = await r.json();
         $('baseUrl').textContent = data.baseURL;
         $('metaText').textContent = `共 ${data.tests.length} 個測試案例 · 目標：${data.baseURL}`;
+        populateUrlSelect(data.baseURLs ?? [], data.baseURL);
         testsById = new Map(data.tests.map((t) => [t.id, t]));
         render(data.tests);
       }
+
+      // 填入測試目標下拉選單
+      function populateUrlSelect(urls, current) {
+        const sel = $('baseUrlSelect');
+        sel.innerHTML = '';
+        for (const url of urls) {
+          const opt = document.createElement('option');
+          opt.value = url;
+          opt.textContent = url;
+          if (url === current) opt.selected = true;
+          sel.appendChild(opt);
+        }
+      }
+      $('baseUrlSelect').addEventListener('change', async (e) => {
+        const url = e.target.value;
+        pushLog(`🌐 切換測試目標 → ${url}`, 'head');
+        const r = await fetch('/api/base-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url }),
+        });
+        if (r.ok) {
+          const d = await r.json();
+          $('baseUrl').textContent = d.current;
+          $('metaText').textContent = `共 ${testsById.size} 個測試案例 · 目標：${d.current}`;
+          updateAuthStatus(d.hasState);
+          // 切換 URL 會關掉瀏覽器，把所有測試重置為 pending
+          for (const t of testsById.values()) updateRow(t.id, 'pending');
+        } else {
+          const err = await r.json().catch(() => ({}));
+          pushLog(`❌ 切換失敗：${err.error ?? r.status}`, 'fail');
+        }
+      });
 
       // 連接 SSE
       function connectSSE() {

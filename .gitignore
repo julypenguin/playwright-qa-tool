@@ -1,6 +1,6 @@
 node_modules
 .DS_Store
-.qa-auth-state.json
+.qa-auth-state-*.json
 
 # 打包產物
 dist-portable

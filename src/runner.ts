@@ -14,7 +14,13 @@ import { footerTests } from './tests/footer.test';
 // 基本設定
 // =====================================================================
 
-export const BASE_URL = 'https://okbet-v1.cxsport.net/';
+// 可在 UI 下拉切換的測試目標清單（第一筆是預設值）
+export const BASE_URLS = [
+  'https://okbet-v1.cxsport.net/',
+  'https://phuat.abaoooiap.com/',
+] as const;
+export type BaseUrl = (typeof BASE_URLS)[number];
+export const DEFAULT_BASE_URL: BaseUrl = BASE_URLS[0];
 
 export const HEADLESS = false;
 export const SLOW_MO = 400;
@@ -23,9 +29,39 @@ export const SLOW_MO = 400;
 export const VIEWPORT = devices['iPhone 13'].viewport;
 export const USER_AGENT = devices['iPhone 13'].userAgent;
 
-// 登入工作階段（cookies + localStorage）儲存到專案根目錄。
-// 重啟工具後仍會自動載入，免重新登入；可透過 UI「清除登入」刪除。
-const AUTH_STATE_PATH = path.resolve(process.cwd(), '.qa-auth-state.json');
+// 工具設定檔（記錄目前選的 baseURL，重啟後仍生效）
+const CONFIG_PATH = path.resolve(process.cwd(), '.qa-config.json');
+
+// 將 URL 轉成檔名安全字串，給「每個目標一份 auth state」用
+function urlToSlug(url: string): string {
+  return url.replace(/^https?:\/\//, '').replace(/[^a-zA-Z0-9]/g, '_').replace(/_+$/, '');
+}
+
+function authStatePathFor(url: string): string {
+  return path.resolve(process.cwd(), `.qa-auth-state-${urlToSlug(url)}.json`);
+}
+
+function loadConfigBaseUrl(): BaseUrl {
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+      if (typeof raw?.baseURL === 'string' && (BASE_URLS as readonly string[]).includes(raw.baseURL)) {
+        return raw.baseURL as BaseUrl;
+      }
+    }
+  } catch {
+    /* fall through to default */
+  }
+  return DEFAULT_BASE_URL;
+}
+
+function saveConfigBaseUrl(url: BaseUrl): void {
+  try {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify({ baseURL: url }, null, 2));
+  } catch {
+    /* ignore */
+  }
+}
 
 // =====================================================================
 // 型別定義
@@ -99,6 +135,8 @@ export class TestRunner extends EventEmitter {
   private page: Page | null = null;
   /** runAll 用：被外部要求中止 */
   private stopRequested = false;
+  /** 目前的測試目標 URL（可由 UI 切換） */
+  private baseUrl: BaseUrl = loadConfigBaseUrl();
 
   on<K extends keyof RunnerEvents>(event: K, listener: RunnerEvents[K]): this {
     return super.on(event, listener);
@@ -113,9 +151,33 @@ export class TestRunner extends EventEmitter {
     this.stopRequested = true;
   }
 
-  /** 是否有已儲存的登入工作階段檔（cookies + localStorage） */
+  /** 取得目前 baseURL */
+  getBaseUrl(): BaseUrl {
+    return this.baseUrl;
+  }
+
+  /** 取得可選 baseURL 清單 */
+  getAvailableBaseUrls(): readonly string[] {
+    return BASE_URLS;
+  }
+
+  /**
+   * 切換 baseURL；不同網站 cookies 不相容，會關掉 browser/context 重置，
+   * 之後下次跑測試會用新 URL 對應的 auth state 檔案重新建 context。
+   */
+  async setBaseUrl(url: string): Promise<void> {
+    if (!(BASE_URLS as readonly string[]).includes(url)) {
+      throw new Error(`未知的目標 URL：${url}`);
+    }
+    if (url === this.baseUrl) return;
+    await this.closeBrowser();
+    this.baseUrl = url as BaseUrl;
+    saveConfigBaseUrl(this.baseUrl);
+  }
+
+  /** 是否有「目前 baseURL 對應」的已儲存登入工作階段 */
   hasAuthState(): boolean {
-    return fs.existsSync(AUTH_STATE_PATH);
+    return fs.existsSync(authStatePathFor(this.baseUrl));
   }
 
   /** 把目前 context 的 cookies + localStorage 存到磁碟，供下次啟動使用 */
@@ -123,13 +185,14 @@ export class TestRunner extends EventEmitter {
     if (!this.context) {
       throw new Error('瀏覽器尚未啟動，無法儲存登入工作階段。請先執行任何一個測試或開啟登入頁。');
     }
-    await this.context.storageState({ path: AUTH_STATE_PATH });
+    await this.context.storageState({ path: authStatePathFor(this.baseUrl) });
   }
 
   /** 刪除已儲存的登入工作階段檔。若有目前 context 則一併清掉 cookies。 */
   async clearAuthState(): Promise<void> {
-    if (fs.existsSync(AUTH_STATE_PATH)) {
-      fs.unlinkSync(AUTH_STATE_PATH);
+    const p = authStatePathFor(this.baseUrl);
+    if (fs.existsSync(p)) {
+      fs.unlinkSync(p);
     }
     if (this.context) {
       await this.context.clearCookies().catch(() => undefined);
@@ -167,7 +230,7 @@ export class TestRunner extends EventEmitter {
         locale: 'zh-TW',
         ignoreHTTPSErrors: true,
         // 若磁碟上有上次儲存的工作階段就直接載入（cookies + localStorage）
-        storageState: this.hasAuthState() ? AUTH_STATE_PATH : undefined,
+        storageState: this.hasAuthState() ? authStatePathFor(this.baseUrl) : undefined,
       });
       this.context.on('close', () => {
         this.context = null;
@@ -220,7 +283,7 @@ export class TestRunner extends EventEmitter {
   /** 開一個 Playwright 視窗讓 QA 手動登入（不會自動關閉） */
   async openManualLogin(): Promise<void> {
     const page = await this.ensurePage();
-    await page.goto(BASE_URL, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+    await page.goto(this.baseUrl, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
   }
 
   async closeBrowser(): Promise<void> {
@@ -273,7 +336,7 @@ export class TestRunner extends EventEmitter {
       log(`開啟測試: ${testCase.category} / ${testCase.topic} → ${testCase.checkPoint}`);
 
       await testCase.run(page, {
-        baseURL: BASE_URL,
+        baseURL: this.baseUrl,
         log,
       });
 

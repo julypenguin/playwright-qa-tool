@@ -1,7 +1,7 @@
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
-import { TestRunner, testCases, TestStatus, TestResult, BASE_URL } from './runner';
+import { TestRunner, testCases, TestStatus, TestResult } from './runner';
 
 const PORT = 3210;
 
@@ -73,7 +73,8 @@ runner.on('done', () => {
 
 app.get('/api/tests', (_req: Request, res: Response) => {
   res.json({
-    baseURL: BASE_URL,
+    baseURL: runner.getBaseUrl(),
+    baseURLs: runner.getAvailableBaseUrls(),
     tests: testCases.map((tc) => ({
       id: tc.id,
       category: tc.category,
@@ -85,6 +86,33 @@ app.get('/api/tests', (_req: Request, res: Response) => {
     })),
     isRunning,
   });
+});
+
+app.get('/api/base-url', (_req: Request, res: Response) => {
+  res.json({
+    current: runner.getBaseUrl(),
+    available: runner.getAvailableBaseUrls(),
+  });
+});
+
+app.post('/api/base-url', async (req: Request, res: Response) => {
+  const { url } = req.body ?? {};
+  if (typeof url !== 'string') {
+    res.status(400).json({ error: 'url 必須是字串' });
+    return;
+  }
+  try {
+    await runner.setBaseUrl(url);
+    isRunning = false;
+    broadcast({ type: 'done', payload: {} });
+    res.json({
+      ok: true,
+      current: runner.getBaseUrl(),
+      hasState: runner.hasAuthState(),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.get('/api/events', (req: Request, res: Response) => {
@@ -207,7 +235,7 @@ app.listen(PORT, () => {
   console.log('=================================================');
   console.log('  QA 自動化驗證工具已啟動');
   console.log(`  操作介面：${url}`);
-  console.log(`  測試目標：${BASE_URL}`);
+  console.log(`  目前目標：${runner.getBaseUrl()}`);
   console.log(`  共 ${testCases.length} 個測試案例`);
   console.log('=================================================');
 });
