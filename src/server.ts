@@ -38,7 +38,7 @@ let isRunning = false;
 // =====================================================================
 
 interface SSEMessage {
-  type: 'status' | 'log' | 'result' | 'done' | 'running';
+  type: 'status' | 'log' | 'result' | 'done' | 'running' | 'snapshot';
   payload: unknown;
 }
 
@@ -218,12 +218,34 @@ app.post('/api/auth/clear', async (_req: Request, res: Response) => {
 });
 
 app.post('/api/stop', async (_req: Request, res: Response) => {
-  // 先通知 runAll 不要再進下一個測試，再關掉瀏覽器把當前測試中斷掉。
-  runner.requestStop();
-  await runner.closeBrowser();
-  isRunning = false;
-  broadcast({ type: 'done', payload: {} });
-  res.json({ ok: true });
+  if (isRunning) {
+    // ── 模式 A：停止 ─────────────────────────────────────
+    // 中斷執行迴圈 + 關掉瀏覽器，但**保留**已跑出的結果，
+    // 讓 QA 看到中止前完成的測試成績。
+    runner.requestStop();
+    await runner.closeBrowser();
+    isRunning = false;
+    broadcast({ type: 'done', payload: {} });
+    res.json({ ok: true, action: 'stopped' });
+    return;
+  }
+
+  // ── 模式 B：重置 ─────────────────────────────────────
+  // 沒在跑時按 → 把所有狀態清回「待測」，但不動瀏覽器
+  // （避免打斷 QA 正在進行的「手動登入」視窗）。
+  for (const tc of testCases) {
+    latestStatus.set(tc.id, 'pending');
+    latestResult.delete(tc.id);
+  }
+  broadcast({
+    type: 'snapshot',
+    payload: testCases.map((tc) => ({
+      id: tc.id,
+      status: 'pending' as TestStatus,
+      result: null,
+    })),
+  });
+  res.json({ ok: true, action: 'reset' });
 });
 
 // =====================================================================

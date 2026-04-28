@@ -223,7 +223,7 @@
 
     <div class="toolbar">
       <button class="primary" id="runAllBtn">▶ 執行全部測試</button>
-      <button id="stopBtn">■ 停止 / 重置</button>
+      <button id="stopBtn" title="">↺ 重置</button>
       <button id="clearLogBtn">清空 Log</button>
       <div class="url-group">
         <label class="meta" for="baseUrlSelect">測試目標</label>
@@ -371,6 +371,8 @@
         populateUrlSelect(data.baseURLs ?? [], data.baseURL);
         testsById = new Map(data.tests.map((t) => [t.id, t]));
         render(data.tests);
+        isRunning = !!data.isRunning;
+        updateStopBtn();
       }
 
       // 填入測試目標下拉選單
@@ -436,8 +438,12 @@
           } else if (msg.type === 'done') {
             pushLog('— 測試流程結束 —', 'head');
             $('runAllBtn').disabled = false;
+            isRunning = false;
+            updateStopBtn();
           } else if (msg.type === 'running') {
             $('runAllBtn').disabled = true;
+            isRunning = true;
+            updateStopBtn();
           }
         };
       }
@@ -462,9 +468,31 @@
         await fetch('/api/run-all', { method: 'POST' });
       });
 
+      // 「停止 / 重置」按鈕：
+      //   - 有測試在跑 → 「停止」（中斷 + 關瀏覽器，保留結果）
+      //   - 沒測試在跑 → 「重置」（清空所有結果，瀏覽器不動）
+      let isRunning = false;
+      function updateStopBtn() {
+        const btn = $('stopBtn');
+        if (isRunning) {
+          btn.textContent = '■ 停止';
+          btn.title = '中止目前執行（保留已完成的結果）';
+        } else {
+          btn.textContent = '↺ 重置';
+          btn.title = '清空所有測試結果（不影響瀏覽器）';
+        }
+      }
       $('stopBtn').addEventListener('click', async () => {
-        await fetch('/api/stop', { method: 'POST' });
-        pushLog('■ 已要求停止 / 重置（瀏覽器將關閉）', 'fail');
+        const wasRunning = isRunning;
+        const r = await fetch('/api/stop', { method: 'POST' });
+        const data = await r.json().catch(() => ({}));
+        if (data.action === 'stopped') {
+          pushLog('■ 已停止（瀏覽器已關閉，已完成的結果保留中）', 'fail');
+        } else if (data.action === 'reset') {
+          pushLog('↺ 已重置所有測試狀態', 'head');
+        } else if (wasRunning) {
+          pushLog('■ 已停止', 'fail');
+        }
       });
 
       $('clearLogBtn').addEventListener('click', () => {
