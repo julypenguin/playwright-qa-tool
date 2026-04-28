@@ -91,43 +91,98 @@ echo "[7/9] 安裝 production dependencies（不再下載瀏覽器）..."
 # ---------- 8. 寫入 Windows 啟動腳本 + README ----------
 echo "[8/9] 寫入啟動腳本..."
 
-cat > "$BUNDLE_DIR/啟動工具.bat" <<'BAT'
+# 把 LF + 無 BOM 的內容轉成 CRLF + UTF-8 BOM，最大化 Windows 相容性
+write_bat() {
+  local out="$1"
+  shift
+  # UTF-8 BOM
+  printf '\xEF\xBB\xBF' > "$out"
+  # CRLF 行尾
+  awk '{printf "%s\r\n", $0}' >> "$out"
+}
+
+write_bat "$BUNDLE_DIR/start.bat" <<'BAT'
 @echo off
-chcp 65001 > nul
-setlocal
+chcp 65001 >nul 2>&1
+setlocal EnableExtensions
 cd /d "%~dp0"
 
-set NODE_EXE=%~dp0node-portable\node.exe
-set PLAYWRIGHT_BROWSERS_PATH=%~dp0playwright-browsers
-set PORT=3210
+set "NODE_EXE=%~dp0node-portable\node.exe"
+set "PLAYWRIGHT_BROWSERS_PATH=%~dp0playwright-browsers"
+set "PORT=3210"
 
 echo ===================================================
-echo   QA 自動化驗證工具（便攜版）
+echo   QA Test Tool (Portable)
 echo ===================================================
+echo.
 
 if not exist "%NODE_EXE%" (
-    echo [X] 找不到 node-portable\node.exe，套件損壞，請重新解壓 zip。
+    echo [X] node-portable\node.exe NOT FOUND.
+    echo     The bundle is corrupted. Please re-extract the zip.
     pause
     exit /b 1
 )
 
-echo [*] 啟動伺服器...
-start "QA Tool Server" /MIN cmd /c ""%NODE_EXE%" dist\server.js"
+echo [*] Checking node.exe...
+"%NODE_EXE%" --version
+if errorlevel 1 (
+    echo.
+    echo [X] node.exe failed to run. Possible reasons:
+    echo     1. Windows SmartScreen / Defender blocked it
+    echo     2. Corporate antivirus quarantined it
+    echo     3. Path contains special characters - try a plain English path
+    echo.
+    echo     Fix: double-click "unblock.bat" first, then try again.
+    echo          Or right-click node-portable\node.exe -^> Properties -^>
+    echo          Security -^> tick "Unblock" -^> Apply.
+    pause
+    exit /b 1
+)
+
+echo.
+echo [*] Starting server (a new window will open)...
+start "QA Tool Server" cmd /k ""%NODE_EXE%" dist\server.js"
 
 timeout /t 2 /nobreak >nul
 start "" "http://localhost:%PORT%"
 
 echo.
-echo [OK] 工具已啟動：http://localhost:%PORT%
-echo 關閉「QA Tool Server」視窗即可停止。
+echo [OK] Tool started: http://localhost:%PORT%
+echo     Server window title: "QA Tool Server" (keep it open).
+echo.
+echo Close the "QA Tool Server" window to stop.
+echo.
+pause
+BAT
+
+# 中文檔名 = 英文 .bat 的別名（內容完全相同）
+cp "$BUNDLE_DIR/start.bat" "$BUNDLE_DIR/啟動工具.bat"
+
+# 解除「來自網路下載」封鎖標記
+write_bat "$BUNDLE_DIR/unblock.bat" <<'BAT'
+@echo off
+chcp 65001 >nul 2>&1
+echo ===================================================
+echo   Unblocking files (removing Mark of the Web)
+echo ===================================================
+echo.
+echo This will remove the "downloaded from internet" attribute
+echo from all files in this folder so Windows stops blocking them.
+echo.
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "Get-ChildItem -Path '%~dp0' -Recurse -Force | Unblock-File -ErrorAction SilentlyContinue"
+echo.
+echo Done. Now double-click "start.bat" (or "啟動工具.bat") to launch.
 pause
 BAT
 
 cat > "$BUNDLE_DIR/README-QA.txt" <<'TXT'
 QA 自動化驗證工具 - 便攜版（Windows）
 
-使用方式：
-  1. 雙擊「啟動工具.bat」啟動工具
+============================================================
+使用方式
+============================================================
+  1. 雙擊「啟動工具.bat」（或 start.bat）啟動工具
   2. 瀏覽器會自動開啟操作介面（http://localhost:3210）
   3. 第一次使用：
      a. 點「🪟 開啟手動登入」→ Playwright 視窗會自動開啟首頁
@@ -135,7 +190,27 @@ QA 自動化驗證工具 - 便攜版（Windows）
      c. 完成後切回本工具點「💾 儲存工作階段」
      d. 之後重啟工具仍會記得登入狀態
 
-注意：
+============================================================
+打不開？解決順序
+============================================================
+  狀況 A：雙擊「啟動工具.bat」沒反應 / 視窗閃一下就關
+    → 先雙擊「unblock.bat」解除「網路下載封鎖」標記，再試一次
+
+  狀況 B：仍然閃爍即關 / 中文檔名打不開
+    → 改雙擊「start.bat」（英文檔名版本，內容完全相同）
+
+  狀況 C：跳出 SmartScreen 警告
+    → 點「其他資訊」→「仍要執行」
+
+  狀況 D：node.exe 被防毒軟體隔離
+    → 請 IT 把整個工具資料夾加入防毒例外清單
+
+  狀況 E：解壓後路徑很深 / 含特殊字元
+    → 把整個資料夾移到較短的純英文路徑（例如 C:\qa-tool\）
+
+============================================================
+注意事項
+============================================================
   - 不必另外安裝 Node.js 或瀏覽器，所有東西都在資料夾內
   - 解壓後請保持資料夾結構完整
   - 若需重置：點工具上方「🗑 清除」即可清除登入工作階段
