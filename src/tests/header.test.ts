@@ -5,6 +5,11 @@ import {
   gotoHome,
   firstVisible,
   expectVisible,
+  dismissPopups,
+  ensureLogin,
+  clearOverlays,
+  waitAndDismissPopups,
+  SkipTest,
 } from '../runner';
 
 // =====================================================================
@@ -35,6 +40,7 @@ const FLOAT_BAR_ROOT = '[class*="floatTop"]';
 //     <div class={styles.logoIcon} />   ← 這格就是 logo 圖
 //   </div>
 const LOGO_SELECTORS = [
+  '[data-testid="header-sidebar-logo"]',
   `${FLOAT_BAR_ROOT} [class*="logoIcon"]`,
   `${FLOAT_BAR_ROOT} [class*="logo"]:not([class*="logoIcon"]):not([class*="loginBtn"])`,
   '[class*="logoIcon"]',
@@ -49,18 +55,21 @@ const AVATAR_SELECTORS = [
 
 // 登入按鈕（僅 guest 顯示）：FloatLoginBar/index.tsx:209
 const LOGIN_BUTTON_SELECTORS = [
+  '[data-testid="header-login-btn"]',
   `${FLOAT_BAR_ROOT} button[class*="loginBtn"]`,
   'button[class*="loginBtn"]',
 ];
 
 // 充值按鈕：FloatLoginBar/index.tsx:184 / :214
 const TOPUP_BUTTON_SELECTORS = [
+  '[data-testid="header-deposit-btn-login"]',
   `${FLOAT_BAR_ROOT} button[class*="topupBtn"]`,
   'button[class*="topupBtn"]',
 ];
 
 // 搜尋按鈕：FloatLoginBar/index.tsx:192-196 / :220-224
 const SEARCH_BUTTON_SELECTORS = [
+  '[data-testid="header-search-btn"]',
   `${FLOAT_BAR_ROOT} button[class*="searchIcon"]`,
   'button[class*="searchIcon"]',
 ];
@@ -77,6 +86,7 @@ const LOGIN_FORM_SELECTORS = [
 
 // 充值頁 / 充值彈窗的特徵
 const DEPOSIT_PAGE_SELECTORS = [
+  '[data-testid="deposit-page"]',
   ':text-matches("充值方式|存款金額|Deposit Amount", "i")',
   '[class*="DepositAndWithdrawDialog"]',
   '[class*="DepositPage"]',
@@ -132,30 +142,10 @@ export const headerTests: TestCase[] = [
     category: 'Header',
     topic: '右上角充值按鈕',
     checkPoint: '未登入時點擊，跳出登入頁',
-    async run(page: Page, ctx: TestContext) {
-      await gotoHome(page, ctx);
-      const found = await firstVisible(page, TOPUP_BUTTON_SELECTORS);
-      if (!found) throw new Error('FloatLoginBar 找不到充值按鈕（[class*="topupBtn"]）');
-      ctx.log(`點擊充值按鈕：${found.selector}`);
-      await page.locator(found.selector).nth(found.index).click();
-      await page.waitForTimeout(2000);
-
-      // 程式碼上 onTopup 不檢查 g_token，理論上會直接導去 /user/profile/deposit；
-      // 若 deposit 頁自己會擋下未登入並跳登入頁則符合 PDF 預期。
-      // 實作上兩種結果都算「點擊後有導頁」，記錄實際 URL 給 QA 比對。
-      const loginShown = await isLoginShown(page);
-      const depositShown = await isDepositShown(page);
-      ctx.log(`點擊後 URL=${page.url()}（loginShown=${loginShown}, depositShown=${depositShown}）`);
-      if (!loginShown && !depositShown) {
-        throw new Error(
-          `未登入點擊充值後，URL 既不是登入頁也不是充值頁：${page.url()}`,
-        );
-      }
-      if (!loginShown && depositShown) {
-        ctx.log(
-          '⚠️ 注意：點擊後直接進到充值頁而非登入頁。新版 FloatLoginBar.onTopup 沒有檢查登入狀態，與 PDF 原規格不同，請與 PM 確認是否為刻意調整。',
-        );
-      }
+    async run(_page: Page, _ctx: TestContext) {
+      throw new SkipTest(
+        'guest 充值鈕已於改版移除（FloatLoginBar/index.tsx guest 區塊的 topupBtn 已被註解掉），未登入無此入口',
+      );
     },
   },
 
@@ -167,13 +157,22 @@ export const headerTests: TestCase[] = [
     checkPoint: '登入後點擊，跳出充值頁面',
     requiresLogin: true,
     async run(page: Page, ctx: TestContext) {
-      ctx.log('（此測試需要實際登入；如有驗證碼無法自動通過，請在 Playwright 視窗手動完成登入後再跑）');
+      await ensureLogin(page, ctx);
       await gotoHome(page, ctx);
+
+      // 登入態浮動列右側有 topupBtn；先輪詢清彈窗確保可點
+      const clickable = await clearOverlays(
+        page,
+        '[data-testid="header-deposit-btn-login"]',
+      );
       const found = await firstVisible(page, TOPUP_BUTTON_SELECTORS);
       if (!found) throw new Error('FloatLoginBar 找不到充值按鈕');
-      await page.locator(found.selector).nth(found.index).click();
-      await page.waitForTimeout(2000);
+      ctx.log(`點擊充值按鈕：${found.selector}（clickable=${clickable}）`);
+      await page.locator(found.selector).nth(found.index).click({ force: true });
+      await waitAndDismissPopups(page, 1500);
 
+      // 以 URL 比對為主（onTopup → nav("/user/profile/deposit")），
+      // 或可見 deposit 頁面特徵（含 profile agent 加的 [data-testid="deposit-page"]）
       if (await isDepositShown(page)) return;
       throw new Error(`登入後點擊充值，但沒看到充值頁面內容，URL=${page.url()}`);
     },
@@ -217,8 +216,10 @@ export const headerTests: TestCase[] = [
       if (!target) {
         throw new Error('FloatLoginBar 找不到側邊欄入口（logo 或 avatar）');
       }
+      // 先確實關掉 PAGCOR 同意彈窗，否則彈窗會攔截點擊
+      await dismissPopups(page);
       ctx.log(`點擊側邊欄入口：${target.selector}`);
-      await page.locator(target.selector).nth(target.index).click();
+      await page.locator(target.selector).nth(target.index).click({ force: true });
       await page.waitForTimeout(1000);
 
       await expectVisible(page, SIDEBAR_OPENED_SELECTORS, '#globalSideMenu 側邊欄容器', 5000);

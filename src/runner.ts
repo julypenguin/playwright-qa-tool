@@ -16,11 +16,25 @@ import { footerTests } from './tests/footer.test';
 
 // 可在 UI 下拉切換的測試目標清單（第一筆是預設值）
 export const BASE_URLS = [
+  'https://localhost:9527/',
   'https://okbet-v1.cxsport.net/',
   'https://phuat.abaoooiap.com/',
 ] as const;
 export type BaseUrl = (typeof BASE_URLS)[number];
 export const DEFAULT_BASE_URL: BaseUrl = BASE_URLS[0];
+
+// 各目標站點的「快速登入 token」：進站時帶 ?token=<token> 即可登入（ok-web store/index.ts 會
+// set_g_token + 存 localStorage）。供 requiresLogin 測試用，免去手動 OTP。
+// 注意：token 會過期，失效時請更新此處或設環境變數 QA_LOGIN_TOKEN（覆寫目前目標的 token）。
+const LOGIN_TOKENS: Partial<Record<BaseUrl, string>> = {
+  'https://localhost:9527/':
+    '5gp43WvNFsoz%2FQLOeDitEEjJhsFulA9KIlNwbwU5fytCgrHKJaHriwEQaMM%3D',
+};
+
+/** 取得目前目標可用的登入 token（環境變數優先），沒有則回 undefined。 */
+export function loginTokenFor(baseUrl: string): string | undefined {
+  return process.env.QA_LOGIN_TOKEN || LOGIN_TOKENS[baseUrl as BaseUrl];
+}
 
 export const HEADLESS = false;
 export const SLOW_MO = 400;
@@ -314,10 +328,11 @@ export class TestRunner extends EventEmitter {
     this.emit('status', { testId: testCase.id, status: 'running' });
     const start = Date.now();
 
-    // 需登入的測試：必須先儲存過登入工作階段才放行
-    if (testCase.requiresLogin && !this.hasAuthState()) {
-      log('尚未儲存登入工作階段，此測試需登入，已跳過。');
-      log('提示：請點工具上方「🪟 開啟手動登入」完成登入後再點「💾 儲存工作階段」。');
+    // 需登入的測試：有「已儲存工作階段」或「該目標設定了登入 token」其一即可放行
+    // （token 模式下，測試會在開頭呼叫 ensureLogin 自動帶 ?token= 登入）。
+    if (testCase.requiresLogin && !this.hasAuthState() && !loginTokenFor(this.baseUrl)) {
+      log('尚未儲存登入工作階段、也未設定登入 token，此測試需登入，已跳過。');
+      log('提示：請點工具上方「🪟 開啟手動登入」完成登入後再點「💾 儲存工作階段」，或於 runner.ts 設定 LOGIN_TOKENS。');
       const result: TestResult = {
         id: testCase.id,
         status: 'skipped',
@@ -415,7 +430,62 @@ export async function gotoHome(page: Page, ctx: TestContext): Promise<void> {
     })
     .catch(() => undefined);
   await page.waitForTimeout(800);
+  await hideDevOverlays(page);
   await dismissPopups(page);
+}
+
+/** 判斷目前頁面是否已登入（有頭像 / 餘額、且無 guest 登入鈕）。 */
+async function isLoggedIn(page: Page): Promise<boolean> {
+  return page
+    .evaluate(() => {
+      const hasLoginBtn = !!document.querySelector('[class*="loginBtn"]');
+      const hasAvatar = !!document.querySelector('[class*="avatarWrap"], [class*="avatar"]');
+      const token = (() => {
+        try {
+          return !!localStorage.getItem('token');
+        } catch {
+          return false;
+        }
+      })();
+      return (hasAvatar || token) && !hasLoginBtn;
+    })
+    .catch(() => false);
+}
+
+/**
+ * 確保已登入（requiresLogin 測試在開頭呼叫）。idempotent：已登入就直接返回；
+ * 否則帶 ?token=<token> 進站建立登入態並等待生效。若該目標沒有設定 token 則丟 SkipTest。
+ */
+export async function ensureLogin(page: Page, ctx: TestContext): Promise<void> {
+  if (await isLoggedIn(page)) return;
+  const token = loginTokenFor(ctx.baseURL);
+  if (!token) {
+    throw new SkipTest('此目標未設定登入 token（runner.ts LOGIN_TOKENS 或環境變數 QA_LOGIN_TOKEN）');
+  }
+  const sep = ctx.baseURL.includes('?') ? '&' : '?';
+  await page.goto(`${ctx.baseURL}${sep}token=${token}`, { waitUntil: 'domcontentloaded' });
+  // 等登入態生效
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    if (await isLoggedIn(page)) break;
+    await page.waitForTimeout(400);
+  }
+  await page.waitForTimeout(500);
+  await hideDevOverlays(page);
+  await dismissPopups(page);
+  if (!(await isLoggedIn(page))) {
+    throw new Error('帶 token 進站後仍未進入登入態，token 可能已過期，請更新。');
+  }
+}
+
+/**
+ * 隱藏只在 dev 模式注入、會攔截點擊的除錯浮層（vConsole，位於右下角，會擋住底部導航最右側的項目）。
+ * production 站點沒有 #__vconsole，選擇器不命中即無副作用。
+ */
+export async function hideDevOverlays(page: Page): Promise<void> {
+  await page
+    .addStyleTag({ content: '#__vconsole{display:none!important}' })
+    .catch(() => undefined);
 }
 
 /**
@@ -426,6 +496,7 @@ export async function gotoHome(page: Page, ctx: TestContext): Promise<void> {
  */
 export async function waitAndDismissPopups(page: Page, settleMs = 800): Promise<void> {
   await page.waitForTimeout(settleMs);
+  await hideDevOverlays(page);
   await dismissPopups(page);
 }
 
@@ -433,55 +504,60 @@ export async function waitAndDismissPopups(page: Page, settleMs = 800): Promise<
  * 處理 PAGCOR 年齡 / 使用條款同意彈窗（"Please Read Our Terms of Use ..."）。
  * 行為：最多 poll 5 秒等 Agree 按鈕出現，點一次就回傳；點不到也不卡住。
  */
-export async function dismissAgeGate(page: Page): Promise<void> {
-  const agreeSelectors = [
-    'button:text-is("Agree")',
-    'button:has-text("Agree")',
-    '.ant-btn:has-text("Agree")',
-    '[role="button"]:has-text("Agree")',
-    'button:has-text("Accept")',
-    'button:has-text("同意")',
-    'button:has-text("我同意")',
-  ];
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    for (const sel of agreeSelectors) {
-      const btn = page.locator(sel).first();
-      if (!(await btn.count().catch(() => 0))) continue;
-      if (!(await btn.isVisible().catch(() => false))) continue;
-      // 點擊兩層保險：normal → force
-      const ok = await btn.click({ timeout: 1500 }).then(
-        () => true,
-        () => false,
-      );
-      if (!ok) {
-        await btn.click({ timeout: 1500, force: true }).catch(() => undefined);
-      }
-      await page.waitForTimeout(500);
-      return;
-    }
-    await page.waitForTimeout(200);
-  }
-}
+const AGREE_SELECTORS = [
+  'button:text-is("Agree")',
+  'button:has-text("Agree")',
+  '.ant-btn:has-text("Agree")',
+  '[role="button"]:has-text("Agree")',
+  'button:has-text("Accept")',
+  'button:has-text("同意")',
+  'button:has-text("我同意")',
+];
 
 /**
- * 偵測「彈窗類」容器數量；用來判斷有沒有真的關掉一個。
+ * 一次性嘗試關閉 PAGCOR 條款同意彈窗（ModalRules）或 Agree 類同意鈕；有實際動作回 true。
+ * ModalRules：底部「Proceed/继续」鈕（class 含 proceed），disabled={!allSelected}，
+ * 未自動全選時要先點勾選框（class 含 checkIcon）再點 Proceed。
+ * 注意：另一顆「Exit」鈕會導去 google，務必只點 proceed。
  */
-async function countOpenPopups(page: Page): Promise<number> {
-  return page
-    .locator(
-      [
-        '[role="dialog"]',
-        '[class*="Modal"][class*="open" i]',
-        '[class*="modal"][class*="open" i]',
-        '[class*="popup" i]',
-        '[class*="Popup"]',
-        '[class*="dialog" i]',
-      ].join(', '),
-    )
-    .filter({ has: page.locator(':visible') })
-    .count()
-    .catch(() => 0);
+async function tryCloseRules(page: Page): Promise<boolean> {
+  const proceed = page.locator('[class*="rulesWrap"] [class*="proceed"]').first();
+  if ((await proceed.count().catch(() => 0)) && (await proceed.isVisible().catch(() => false))) {
+    if (await proceed.isDisabled().catch(() => false)) {
+      await page
+        .locator('[class*="rulesWrap"] [class*="checkIcon"]')
+        .first()
+        .click({ timeout: 1500, force: true })
+        .catch(() => undefined);
+      await page.waitForTimeout(300);
+    }
+    await proceed.click({ timeout: 1500, force: true }).catch(() => undefined);
+    await page.waitForTimeout(500);
+    return true;
+  }
+  for (const sel of AGREE_SELECTORS) {
+    const btn = page.locator(sel).first();
+    if (!(await btn.count().catch(() => 0))) continue;
+    if (!(await btn.isVisible().catch(() => false))) continue;
+    const ok = await btn.click({ timeout: 1500 }).then(
+      () => true,
+      () => false,
+    );
+    if (!ok) {
+      await btn.click({ timeout: 1500, force: true }).catch(() => undefined);
+    }
+    await page.waitForTimeout(500);
+    return true;
+  }
+  return false;
+}
+
+export async function dismissAgeGate(page: Page): Promise<void> {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if (await tryCloseRules(page)) return;
+    await page.waitForTimeout(200);
+  }
 }
 
 /**
@@ -521,9 +597,6 @@ async function isInsideForbiddenRegion(handle: import('playwright').Locator): Pr
  *   - 避免誤觸把側邊欄打開、把底部按鈕誤按
  */
 export async function dismissPopups(page: Page): Promise<void> {
-  // 1) PAGCOR 年齡 / 使用條款同意彈窗 — 一定要先處理，否則整個畫面被遮住
-  await dismissAgeGate(page);
-
   // 彈窗類容器：只在這些元素內部尋找關閉鈕
   const POPUP_CONTAINERS = [
     '[role="dialog"]:visible',
@@ -569,48 +642,115 @@ export async function dismissPopups(page: Page): Promise<void> {
     'button:has-text("Close")',
   ];
 
-  let consecutiveMiss = 0;
-  for (let round = 0; round < 8 && consecutiveMiss < 2; round += 1) {
-    const before = await countOpenPopups(page);
-    let clickedThisRound = false;
+  // 改版後本站（含本地 dev）的彈窗是「佇列式 + 延遲冒出」：關掉一個下一個才出現，
+  // 且活動彈窗可能在進站數秒後才掛載。因此採「耐心輪詢」：最多 ~12 秒，連續兩輪沒東西可關
+  // 且已跑滿 5 秒才退出，確保延遲冒出的佇列彈窗也被清掉。
+  const start = Date.now();
+  const deadline = start + 12000;
+  let emptyRounds = 0;
+  while (Date.now() < deadline) {
+    let acted = false;
 
-    outer: for (const containerSel of POPUP_CONTAINERS) {
-      const containers = page.locator(containerSel);
-      const cCount = await containers.count().catch(() => 0);
-      for (let ci = 0; ci < cCount; ci += 1) {
-        const container = containers.nth(ci);
-        if (!(await container.isVisible().catch(() => false))) continue;
-        // 跳過 header / 側邊欄 / 底部導航
-        if (await isInsideForbiddenRegion(container)) continue;
+    // 1) PAGCOR 條款同意彈窗（ModalRules）：proceed 鈕（含勾選邏輯）。單次檢查，由外層迴圈提供耐心。
+    if (await tryCloseRules(page)) acted = true;
 
-        for (const closeSel of CLOSE_IN_CONTAINER) {
-          const btn = container.locator(closeSel).first();
-          if (!(await btn.count().catch(() => 0))) continue;
-          if (!(await btn.isVisible().catch(() => false))) continue;
-          if (await isInsideForbiddenRegion(btn)) continue;
-          // 太大的元素通常不是關閉鈕（例如 modal 遮罩本體）
-          const box = await btn.boundingBox().catch(() => null);
-          if (box && (box.width > 200 || box.height > 200)) continue;
-          await btn.click({ timeout: 1200, force: true }).catch(() => undefined);
-          clickedThisRound = true;
-          await page.waitForTimeout(400);
-          break outer;
+    // 2) custom-content（src/model/ui/useModal 的全螢幕活動彈窗，如公告/新人禮/Jackpot 通知）：
+    //    背景點擊預設不關（bgClose=false），靠右上角 close-button 關。
+    for (const sel of [
+      '[class*="custom-content"] [class*="close-button"]',
+      '[class*="custom-content"] [class*="closeButton"]',
+      '[class*="custom-content"] [class*="closeIcon"]',
+      '[class*="custom-content"] img[src*="close" i]',
+    ]) {
+      const btn = page.locator(sel).first();
+      if ((await btn.count().catch(() => 0)) && (await btn.isVisible().catch(() => false))) {
+        await btn.click({ timeout: 1200, force: true }).catch(() => undefined);
+        acted = true;
+        await page.waitForTimeout(450);
+        break;
+      }
+    }
+
+    // 3) antd Modal（FrontPageModal 等）內建關閉鈕
+    if (!acted) {
+      const antClose = page.locator('.ant-modal-wrap:visible .ant-modal-close').first();
+      if ((await antClose.count().catch(() => 0)) && (await antClose.isVisible().catch(() => false))) {
+        await antClose.click({ timeout: 1200, force: true }).catch(() => undefined);
+        acted = true;
+        await page.waitForTimeout(450);
+      }
+    }
+
+    // 4) DownloadGuideModal 底部抽屜的關閉
+    if (!acted) {
+      const dl = page.locator('[class*="DownloadGuideModal"] [class*="close"]').first();
+      if ((await dl.count().catch(() => 0)) && (await dl.isVisible().catch(() => false))) {
+        await dl.click({ timeout: 1200, force: true }).catch(() => undefined);
+        acted = true;
+        await page.waitForTimeout(450);
+      }
+    }
+
+    // 5) 泛用容器關閉鈕（保留原本的 header/側邊欄/底部導航 forbidden 防護）
+    if (!acted) {
+      outer: for (const containerSel of POPUP_CONTAINERS) {
+        const containers = page.locator(containerSel);
+        const cCount = await containers.count().catch(() => 0);
+        for (let ci = 0; ci < cCount; ci += 1) {
+          const container = containers.nth(ci);
+          if (!(await container.isVisible().catch(() => false))) continue;
+          if (await isInsideForbiddenRegion(container)) continue;
+          for (const closeSel of CLOSE_IN_CONTAINER) {
+            const btn = container.locator(closeSel).first();
+            if (!(await btn.count().catch(() => 0))) continue;
+            if (!(await btn.isVisible().catch(() => false))) continue;
+            if (await isInsideForbiddenRegion(btn)) continue;
+            const box = await btn.boundingBox().catch(() => null);
+            if (box && (box.width > 200 || box.height > 200)) continue;
+            await btn.click({ timeout: 1200, force: true }).catch(() => undefined);
+            acted = true;
+            await page.waitForTimeout(400);
+            break outer;
+          }
         }
       }
     }
 
-    // 連兩輪都沒點到 → 用 Esc 試一次，再不行就放棄
-    if (!clickedThisRound) {
-      consecutiveMiss += 1;
-      await page.keyboard.press('Escape').catch(() => undefined);
-      await page.waitForTimeout(300);
+    if (acted) {
+      emptyRounds = 0;
       continue;
     }
 
-    consecutiveMiss = 0;
-    const after = await countOpenPopups(page);
-    if (after === 0 && before === 0) break;
+    emptyRounds += 1;
+    if (emptyRounds >= 2 && Date.now() - start > 5000) break;
+    await page.keyboard.press('Escape').catch(() => undefined);
+    await page.waitForTimeout(500);
   }
+}
+
+/**
+ * 輪詢「直到 targetSelector 真的可點（沒有被彈窗遮罩攔截）」。
+ * 每輪會嘗試關閉當前最上層的彈窗（沿用 dismissPopups 的策略）。點擊型測試在 click 前呼叫，
+ * 可避免被延遲冒出的佇列彈窗攔截而逾時。回傳是否成功讓 target 變為可點。
+ */
+export async function clearOverlays(page: Page, targetSelector: string, timeoutMs = 12000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const clickable = await page
+      .evaluate((sel) => {
+        const t = document.querySelector(sel);
+        if (!t) return false;
+        const r = t.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) return false;
+        const el = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+        return !!el && (el === t || t.contains(el) || el.contains(t));
+      }, targetSelector)
+      .catch(() => false);
+    if (clickable) return true;
+    await dismissPopups(page);
+    await page.waitForTimeout(300);
+  }
+  return false;
 }
 
 /** 嘗試多個 locator，回傳第一個 visible 的；都找不到回傳 null */
